@@ -92,7 +92,7 @@ jobs:
         run: npm run build
 
       - name: Update changelog
-        uses: superfaceai/release-changelog-action@v1
+        uses: superfaceai/release-changelog-action@e2466b676294c1eafac3495f792489e74e4ea41a # v1
         with:
           path-to-changelog: CHANGELOG.md
           version: ${{ env.NEW_VERSION }}
@@ -156,14 +156,14 @@ jobs:
 
       - name: Get version changelog
         id: get-changelog
-        uses: superfaceai/release-changelog-action@v1
+        uses: superfaceai/release-changelog-action@e2466b676294c1eafac3495f792489e74e4ea41a # v1
         with:
           path-to-changelog: CHANGELOG.md
           version: ${{ needs.version.outputs.new_version }}
           operation: read
 
       - name: Update GitHub release documentation
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.version.outputs.new_version }}
           body: ${{ steps.get-changelog.outputs.changelog }}
