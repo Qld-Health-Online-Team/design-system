@@ -1,27 +1,71 @@
 name: PR Build and Release package
 
+# Runs when a commit lands on master (i.e. a PR was merged).
+# Version bump, changelog, tag and GitHub release are automated from the PR label.
+# npm publish uses OIDC trusted publishing, so there is no npm token stored in GitHub.
 on:
-  pull_request_target:
-    types:
-      - closed
+  push:
     branches:
       - "master"
 
-jobs:
-  release:
-    if: github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+# One release at a time so version-bump commits can't race each other.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
+jobs:
+  # 1. Work out which version bump label (if any) the merged PR carried.
+  check:
+    # Ignore the "chore: release" commit this workflow pushes itself (prevents a loop).
+    if: "!startsWith(github.event.head_commit.message, 'chore: release')"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      bump: ${{ steps.label.outputs.bump }}
+    steps:
+      - name: Find version bump label on the merged PR
+        id: label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LABELS=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+            --jq '.[].labels[].name')
+
+          BUMP=""
+          # Highest label wins: major > minor > patch
+          for L in major minor patch; do
+            if echo "$LABELS" | grep -qx "$L"; then
+              BUMP="$L"
+              break
+            fi
+          done
+
+          if [ -z "$BUMP" ]; then
+            echo "No major/minor/patch label found, skipping release"
+          fi
+          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
+
+  # 2. Bump version, update changelog, commit and tag. No npm credentials in this job.
+  version:
+    needs: check
+    if: needs.check.outputs.bump != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      new_version: ${{ steps.bump.outputs.new_version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
+          # Token that is allowed to push to protected master (ruleset bypass).
           token: ${{ secrets.DIGITAL_QH_WORKFLOW }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          registry-url: https://registry.npmjs.org/
           node-version: 24.18.0
           cache: npm
 
@@ -34,71 +78,95 @@ jobs:
         run: npm ci
 
       - name: Bump version
+        id: bump
+        env:
+          BUMP: ${{ needs.check.outputs.bump }}
         run: |
-          # Get the label names from the pull request event
-          LABELS=$(jq -r '.pull_request.labels[].name' "$GITHUB_EVENT_PATH")
+          NEW_VERSION=$(npm --no-git-tag-version version "$BUMP")
+          echo "NEW_VERSION=$NEW_VERSION" >> "$GITHUB_ENV"
+          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
-          # Convert the labels into an array
-          IFS=',' read -ra LABEL_ARRAY <<< "$LABELS"
-
-          # Initialize variable to store the highest label
-          HIGHEST_LABEL=""
-
-          # Loop through the labels and check for "major, minor, patch"
-          for LABEL in "${LABEL_ARRAY[@]}"; do
-            if [ "$LABEL" == "major" ] || [ "$LABEL" == "minor" ] || [ "$LABEL" == "patch" ]; then
-              HIGHEST_LABEL="$LABEL"
-            fi
-          done
-
-          # Check if a valid label was found
-          if [ -n "$HIGHEST_LABEL" ]; then
-            echo "NEW_VERSION=$(npm --no-git-tag-version version $HIGHEST_LABEL)" >> $GITHUB_ENV
-            echo "RELEASE_TAG=latest" >> $GITHUB_ENV
-          else
-            echo "No version bump label found, skipping release"
-            exit 0
-          fi
-
+      # Same as the old workflow: build before the commit, so `git add .` captures
+      # any tracked build output exactly as before.
       - name: npm build
         run: npm run build
 
       - name: Update changelog
-        uses: superfaceai/release-changelog-action@v1
+        uses: superfaceai/release-changelog-action@e2466b676294c1eafac3495f792489e74e4ea41a # v1
         with:
           path-to-changelog: CHANGELOG.md
           version: ${{ env.NEW_VERSION }}
           operation: release
 
-      - name: Publish
-        run: npm publish --access public --tag ${{ env.RELEASE_TAG }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPMJS_ACCESS_TOKEN }}
-
       - name: Commit CHANGELOG.md and package.json changes and create tag
         run: |
           git add .
           git commit -m "chore: release ${{ env.NEW_VERSION }}"
-          git tag ${{ env.NEW_VERSION }}
+          git tag "${{ env.NEW_VERSION }}"
 
-      - name: Push changes to repository
-        env:
-          token: ${{ secrets.DIGITAL_QH_WORKFLOW }}
+      - name: Push commit and tag
         run: |
-          git push origin && git push --tags
+          git push origin HEAD
+          git push origin "${{ env.NEW_VERSION }}"
+
+  # 3. Build and publish to npm from the tagged commit using OIDC (no stored npm token).
+  publish:
+    needs: version
+    runs-on: ubuntu-latest
+    environment:
+      name: npmjs
+    permissions:
+      contents: read
+      id-token: write # required for npm trusted publishing + provenance
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.new_version }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          registry-url: https://registry.npmjs.org/
+          node-version: 24.18.0
+          # no npm cache in the publish job: release builds should not restore shared caches
+
+      - name: npm install
+        run: npm ci
+
+      - name: npm build
+        run: npm run build
+
+      - name: Publish
+        run: npm publish --provenance --access public --tag latest
+
+  # 4. Create the GitHub release for the tag.
+  github-release:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.new_version }}
+          persist-credentials: false
 
       - name: Get version changelog
         id: get-changelog
-        uses: superfaceai/release-changelog-action@v1
+        uses: superfaceai/release-changelog-action@e2466b676294c1eafac3495f792489e74e4ea41a # v1
         with:
           path-to-changelog: CHANGELOG.md
-          version: ${{ env.NEW_VERSION }}
+          version: ${{ needs.version.outputs.new_version }}
           operation: read
 
       - name: Update GitHub release documentation
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          tag_name: ${{ env.NEW_VERSION }}
+          tag_name: ${{ needs.version.outputs.new_version }}
           body: ${{ steps.get-changelog.outputs.changelog }}
-        env:
+          # PAT (not GITHUB_TOKEN) so workflows triggered by a published release still run.
+          # If nothing depends on release events, you can remove this line to use GITHUB_TOKEN.
           token: ${{ secrets.DIGITAL_QH_WORKFLOW }}
