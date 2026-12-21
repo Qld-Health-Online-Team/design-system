@@ -23,9 +23,14 @@ permissions:
 
 # A newer push to the same PR supersedes the running build. This only saves
 # snapshots if the old run is cancelled before it uploads to Chromatic.
+#
+# Master runs queue instead: each one sets a baseline, and the release job's
+# "chore: release" push lands a minute after the merge. Concurrency applies
+# before the job's `if`, so that run would cancel the merge's build and then
+# skip itself, leaving master with no baseline.
 concurrency:
   group: chromatic-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   chromatic:
