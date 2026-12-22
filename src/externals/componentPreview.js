@@ -20,7 +20,7 @@
             'init': function() {
 
                 //Remove Base64 Headers
-                var componentClean = window.atob(component.replace('export default "data:text/x-handlebars-template;charset=utf-8;base64,','').replace('"',''));
+                var componentClean = window.atob(component.replace('export default "data:text/x-handlebars-template;charset=utf-8;base64,','').replace(/"/g,''));
                 
                 //Remove ./?a
                 componentPreview.componentClean = componentClean.replace(/\.\/\?a=/g,'');
