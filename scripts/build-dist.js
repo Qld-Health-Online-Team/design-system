@@ -175,7 +175,8 @@ async function buildDist(options) {
     : options.output;
 
   glob
-    .sync(options.input)
+    .globSync(options.input, { posix: true, dotRelative: true })
+    .sort()
     .forEach((templatePath) =>
       emitComponent(templatePath, options.manifest, outputPath),
     );

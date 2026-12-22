@@ -1,5 +1,5 @@
 export default function (name, req) {
-  name = name.replace(/\[/g, "\\[").replace(/]/g, "\\]");
+  name = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   var regexS = "[\\?&]" + name + "=([^&#]*)";
   var regex = new RegExp(regexS);
   var results = regex.exec(req.originalUrl);
